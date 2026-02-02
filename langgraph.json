@@ -1,0 +1,6 @@
+{
+  "graphs": {
+    "main": "graph:graph"
+  },
+  "dependencies": ["langgraph", "langchain", "langchain-openai"]
+}
