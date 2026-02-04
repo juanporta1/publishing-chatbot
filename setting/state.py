@@ -1,18 +1,13 @@
-from typing import TypedDict, Literal, List
+from typing import TypedDict, Literal, List, Annotated
+from langgraph.graph.message import add_messages
 
-class Message(TypedDict):
-  role: Literal["user", "assistant", "developer"]
-  content: str
 
 class State(TypedDict):
-  messages: List[Message] = [{"role": "developer", "content": "Eres un asistente virtual"}]
-  last_message: str
-  phase: Literal["waiting_url", "gathering", "writing", "waiting_type", "scripting_video", "scripting_image", "creating_video", "creating_image"]
-  working: bool
-  news_url: str
-  gatherer_result: str
-  publication_description: str
-  image_prompt: str
-  user_feedback: str
-  type_: Literal["video", "image"]
-  
+    messages: Annotated[list, add_messages]
+    last_message: str
+    news_url: str
+    info: str
+    publication_description: str
+    image_prompt: str
+    user_feedback: str
+    type_: Literal["video", "image"]
