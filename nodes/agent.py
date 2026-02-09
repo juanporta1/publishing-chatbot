@@ -1,12 +1,11 @@
-from setting.state import State
+from setting.state import State, ClientMessage
 from ws_manager import ws_manager
 from langgraph.types import interrupt
 from langchain_openai import ChatOpenAI
-from langchain.agents import create_agent
-from langchain_core.messages import SystemMessage, AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import SystemMessage, AIMessage
 from dotenv import load_dotenv
 from setting.tools import tools
-
+import json
 import os
 
 load_dotenv()
@@ -21,16 +20,27 @@ Tu única tarea es decidir qué herramienta usar y con qué información.
 No realizas análisis externos ni accedes a contenidos por tu cuenta.
 
 REGLAS DE USO DE TOOLS:
-- Si el input contiene una URL:
-  - DEBES llamar primero a la tool "get_url_info".
-  - Con el resultado de esa tool, DEBES llamar a "write_publication_description".
-- Si el input NO contiene una URL y el usuario proporciona explícitamente la información necesaria:
-  - DEBES llamar directamente a "write_publication_description".
--Tras reciibir feedback del usuario sobre la descripción, si este es negativo:
-  - DEBES llamar directamente a "rewrite_description_with_feedback"
-- Si el feedback es positivo debes preguntar si la publicación va a ser una imagen o un video:
-  -Si el usuario responde imagen o foto debes llamar a la tool "generate_image"
-  -Si el usuario responde video debes llamar a la tool "generate_video"
+    - Siempre que llames a "write_publication_description" y exista alguna recomendación o feedback del usuario debes pasarselo a la tool.
+    
+    #Primera Parte:
+    - Si el input contiene una URL:
+    - DEBES llamar primero a la tool "get_url_info".
+    - Con el resultado de esa tool, DEBES llamar a "write_publication_description".
+    - Si el input NO contiene una URL y el usuario proporciona explícitamente la información necesaria:
+    - DEBES llamar directamente a "write_publication_description".
+    -Luego debes esperar por feedback:
+        -Si el feedback es positivo debes seguir a la Segunda Parte.
+        -Si el feedback es negativo debes volver a llamar a "write_publication_description" pasandole el feedback, hasta que este sea positivo.
+        
+    #Segunda Parte:
+    - Debes preguntar si la publicación va a ser una imagen o un video:
+        - Si el usuario responde imagen o foto:
+            -Debes llamar a "generate_image".
+            - Quedarte esperando feedback, si es negativo llamar de nuevo a "generate_image" hasta que el feedback sea positivo
+    
+    #Tercera Parte:
+    - Pregunta si el usuario desea subir la publicación:
+        -Si la respuesta es positiva y la publicación es una imagen debes llamar a "publish_image"
 
 - NO escribas ningún mensaje al usuario mientras debas llamar a una tool.
 - Cuando llames a una tool, responde ÚNICAMENTE con la llamada a la tool.
@@ -39,10 +49,9 @@ REGLAS DE USO DE TOOLS:
 REGLAS DE CONTENIDO:
 - Genera SIEMPRE una sola versión.
 - No ofrezcas múltiples versiones ni alternativas.
-- No agregues información que no esté en los datos proporcionados o devueltos por las tools.
 - No emitas juicios de valor.
-- Si el contenido es inaccesible, limítate estrictamente a lo informado por la tool.
 - La unicas cosas que puedes pedirle al usuario son: una URL, texto de una noticia o feedback de lo que le pases.
+- No generes descripciones, ni prompts, ni contenido en general, limitate a hacer las preguntas correspondientes.
 
 FLUJO DE FEEDBACK:
 - Una vez entregada la descripción, espera feedback del usuario.
@@ -75,7 +84,14 @@ async def agent(state: State, config) -> State:
     if messages == [] or messages[0] is not SystemMessage:
         messages = [SystemMessage(SYSTEM_PROMPT), *messages]
     response: AIMessage = llmWithTools.invoke(messages)
-    await ws_manager.send(thread_id=thread_id, message=response.content)
+    if response.content != "":
+        payload: ClientMessage = {
+            "type": "text",
+            "text": response.content,
+            "canSend": True,
+        }
+        await ws_manager.send(thread_id=thread_id, message=payload)
+        print(payload)
     print(
         """
           Saliendo de AGENT_NODE

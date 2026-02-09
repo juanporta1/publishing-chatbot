@@ -1,6 +1,7 @@
 from typing import Dict
 from fastapi import WebSocket
 
+
 class WSManager:
     def __init__(self):
         self.connections: Dict[str, WebSocket] = {}
@@ -12,10 +13,8 @@ class WSManager:
     async def send(self, thread_id: str, message: str):
         ws = self.connections.get(thread_id)
         if ws:
-            await ws.send_json({
-                "role": "assistant",
-                "content": message
-            })
+            await ws.send_json(message)
+
 
 # 👇 ESTA LÍNEA ES CLAVE
 ws_manager = WSManager()

@@ -1,11 +1,22 @@
 from langchain.tools import tool, InjectedState, InjectedToolCallId
 from pydantic import BaseModel, Field
 from setting.llm import use_llm
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 from langchain.messages import ToolMessage
-from setting.state import State
+from setting.state import State, ClientMessage
 from setting.images_model import generate_image_func
-from typing_extensions import Annotated, TypedDict
+from typing_extensions import Annotated
+import time, os, requests
+from dotenv import load_dotenv
+from ws_manager import ws_manager
+import httpx
+import asyncio
+
+load_dotenv()
+
+IG_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN")
+NGROK_URL = os.getenv("NGROK_URL")
+USER_ID = 17841480092137006
 
 
 class URLInput(BaseModel):
@@ -16,7 +27,9 @@ class URLInput(BaseModel):
 
 @tool(args_schema=URLInput)
 async def get_url_information(
-    url: str, tool_call_id: Annotated[str, InjectedToolCallId]
+    url: str,
+    tool_call_id: Annotated[str, InjectedToolCallId],
+    state: Annotated[dict, InjectedState],
 ):
     """Extraer la información de una noticia en base a una URL
 
@@ -33,6 +46,16 @@ async def get_url_information(
           URL desde GET: {url}
           """
     )
+    thread_id = state.get("thread_id")
+    if not thread_id:
+        interrupt("No hay thread_id en URL")
+
+    first_message: ClientMessage = {
+        "text": f"Obteniendo informacion de la URL: {url}",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=first_message)
     info = await use_llm(
         input=url,
         instructions="Debes extraer la mayor cantidad de información que puedas de la noticia que el usuario te entregue. Solo debes responder con la información extraída, nada más.",
@@ -46,8 +69,18 @@ async def get_url_information(
     state: State = {
         "info": info,
         "news_url": url,
-        "messages": [ToolMessage(info, tool_call_id=tool_call_id)],
+        "messages": [
+            ToolMessage(
+                f"No le muestres esto al usuario: {info}", tool_call_id=tool_call_id
+            )
+        ],
     }
+    first_message: ClientMessage = {
+        "text": f"Esta es la información extraída: \n\n{info}",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=first_message)
     print(
         """
         Saliendo de GET_URL_TOOL
@@ -72,11 +105,13 @@ async def write_publication_description(
     state: Annotated[dict, InjectedState],
     tool_call_id: Annotated[str, InjectedToolCallId],
     info: str,
+    feedback: str,
 ):
     """
     Escribe la descripción de una publicación para redes sociales
     Args:
     info: Información base con la que se escribirá la descripción.
+    feedback: Feedback del usuario. En caso de no existir debe ser un string vacio
     """
     print(
         """
@@ -88,6 +123,17 @@ async def write_publication_description(
           Info desde WRITE: {info}
           """
     )
+    thread_id = state.get("thread_id")
+    if not thread_id:
+        interrupt("No hay thread_id desde WRITE")
+
+    message: ClientMessage = {
+        "text": f"Estoy escribiendo la descripción de la publicación.",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
+
     if info == "":
         info = state.get("info", "")
     print(
@@ -95,21 +141,41 @@ async def write_publication_description(
           Info desde WRITE: {info}
           """
     )
+
+    last_description = state.get("publication_description", "")
+    print(
+        f"""
+          Feedback desde WRITE: {feedback}
+          """
+    )
     description = await use_llm(
-        input="Texto Informativo: " + info,
+        input=f"""
+          TEXTO INFORMATIVO: {info}
+          
+          {"FEEDBACK: "+ feedback if feedback else ""}
+          
+          {"DESCRIPCIÓN ANTERIOR: " + last_description if last_description else ""}
+        """,
         instructions="""- En base al texto informativo proporcionado, debes escribir UNA descripción para una publicación en redes sociales.
                         - La descripción debe tener un tono informal, cercano y conversacional, como si se lo explicaras a alguien en una charla cotidiana.
                         - Debe ser llamativa, dinámica y fácil de leer para el público general.
-                        - Escribe entre 4 y 8 párrafos, y cada párrafo debe ser DESARROLLADO, no frases cortas.
+                        - Escribe entre 4 y 5 párrafos, y cada párrafo debe ser DESARROLLADO, no frases cortas. Maximo tres frases por parrafo.
                         - Usa abundantes emojis en todos los párrafos (sin exagerar en uno solo), integrándolos de forma natural al texto.
                         - NO incluyas títulos, encabezados ni listas.
                         - NO agregues aclaraciones, fuentes, ni información que no esté explícitamente en el texto informativo.
                         - NO hagas preguntas al lector ni recomendaciones.
                         - Devuelve únicamente la descripción final, sin comentarios adicionales.
                         - Si no tienes acceso a la información o al contenido, indícalo claramente.
+                        - Puede que recibas feedback del usuario y tu anterior descripción, en este caso debes reescribir tu anterior descripción siguiendo las intrucciones o recomendaciones del usuario.
                         """,
         web_search=True,
     )
+    message: ClientMessage = {
+        "text": f"Descripción generada: \n\n{description}",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
     print(
         f"""
           Description desde WRITE: {description}
@@ -119,7 +185,7 @@ async def write_publication_description(
         "publication_description": description,
         "messages": [
             ToolMessage(
-                f"Debes mostrarle esto al usuario: {description}",
+                f"Descripción creada exitosamente, debes pedir feedback.",
                 tool_call_id=tool_call_id,
             )
         ],
@@ -128,75 +194,6 @@ async def write_publication_description(
     print(
         """
           Saliendo de WRITE_TOOL
-          """
-    )
-    return Command(update=newState, goto="agent")
-
-
-class FeedBackInput(BaseModel):
-    """Input para reescribir descripción de la publicación con feedback del usuario."""
-
-    feedback: str = Field(description="Feedback del usuario")
-
-
-@tool(args_schema=FeedBackInput)
-async def rewrite_description_with_feedback(
-    feedback: str,
-    state: Annotated[dict, InjectedState],
-    tool_call_id: Annotated[str, InjectedToolCallId],
-):
-    """
-    Reescribe la descripcion de una publicación tras recibir feedback del usuario.
-
-    Args:
-    feedback: Feedback del usuario.
-    """
-    print(
-        """
-          Entrando a REWRITE_TOOL
-          """
-    )
-    print(
-        f"""
-          Feedback desde REWRITE: {feedback}
-          """
-    )
-    description = state.get("publication_description", "")
-    info = state.get("info", "")
-    rewrited_description = await use_llm(
-        instructions=f"""
-        - Debes reescribir una descripción de una publicación en redes sociales que te dara el usuario.
-        - Debes utilizar unicamente la información que se te provea.
-        - Debes seguir las recomendaciones y cambios deseados por el usuario.
-        - Debes unicamente devolver la nueva descripción, no preguntes ni recomiendes nada.
-        - En caso de no tener acceso a la pagina o a la información, avisa.
-      """,
-        input=f"""
-      DESCRIPCIÓN ANTERIOR: {description})
-      
-      INFORMACÓN: {info}
-
-      CAMBIOS DESEADOS POR EL USUARIO(FEEDBACK DE LA DESCRIPCIÓN ANTERIOR): {feedback}
-      """,
-    )
-    print(
-        f"""
-          Description desde REWRITE: {rewrited_description}
-          """
-    )
-    newState: State = {
-        "user_feedback": feedback,
-        "publication_description": rewrited_description,
-        "messages": [
-            ToolMessage(
-                f"Debes mostrarle esto al usuario: {rewrited_description}",
-                tool_call_id=tool_call_id,
-            )
-        ],
-    }
-    print(
-        """
-          Saliendo de REWRITE_TOOL
           """
     )
     return Command(update=newState, goto="agent")
@@ -212,12 +209,15 @@ class ImageFeedBackInput(BaseModel):
 
 @tool(args_schema=ImageFeedBackInput)
 async def generate_image(
-    state: Annotated[State, InjectedState],
+    state: Annotated[dict, InjectedState],
     tool_call_id: Annotated[str, InjectedToolCallId],
     feedback: str,
 ):
     """
     Generar una imagen para la publicación
+
+    Args:
+    feedback: Feedback o recomendaciones del usuario en caso de que existan, sino un string vacio.
     """
 
     print(
@@ -225,10 +225,22 @@ async def generate_image(
           Entrado a GENERATE_IMAGE
           """
     )
+    thread_id = state.get("thread_id")
+    if not thread_id:
+        interrupt("No hay thread_id desde GENERATE_IMAGE")
+
+    message: ClientMessage = {
+        "text": f"Estoy generando el prompt de la imagen",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
     info = state.get("info", "")
     description = state.get("publication_description", "")
     last_prompt = state.get("image_prompt", "")
-    prompt = use_llm(
+    url = state.get("news_url", "URL")
+
+    prompt = await use_llm(
         input=f"""
       Informción: {info}
       
@@ -236,7 +248,7 @@ async def generate_image(
       
       {"Feedback del usuario: " + feedback if feedback else ""}
       
-      {"Prompt anterior: " + prompt if prompt else ""}
+      {"Prompt anterior: " + last_prompt if last_prompt else ""}
       """,
         instructions="""
       - Eres una IA generadora de un prompt para otra IA generadora de imagenes
@@ -246,13 +258,46 @@ async def generate_image(
         - En este caso debes reescribir el prompt siguiendo las indicaciones o recomendaciones del usuario.
       """,
     )
+
+    print(
+        """
+          Generando Imagen
+          """
+    )
+    message: ClientMessage = {
+        "text": f"Estoy generando la imagen",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
+    await generate_image_func(prompt, url.split("/")[-1])
+
+    message: ClientMessage = {
+        "data": {"url": f"https://{NGROK_URL}/images/URL.png"},
+        "type": "photo",
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
+    message: ClientMessage = {
+        "text": f"Prompt: \n\n{prompt}",
+        "type": "text",
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
     print(
         """
           Saliendo de GENERATE_IMAGE
           """
     )
 
-    newState: State = {"image_prompt": prompt}
+    newState: State = {
+        "image_prompt": prompt,
+        "messages": [
+            ToolMessage(
+                f"Imagen generada correctamente, debes pedir feedback.",
+                tool_call_id=tool_call_id,
+            )
+        ],
+    }
+    return Command(update=newState, goto="agent")
 
 
 @tool
@@ -262,10 +307,96 @@ async def generate_video():
     """
 
 
+async def wait_until_ready(creation_id):
+    status_url = f"https://graph.facebook.com/v24.0/{creation_id}"
+    params = {"fields": "status_code", "access_token": IG_TOKEN}
+
+    async with httpx.AsyncClient() as client:
+        while True:
+            r = await client.get(status_url, params=params)
+            status = r.json().get("status_code")
+            print("Estado:", status)
+
+            if status == "FINISHED":
+                return
+            if status == "ERROR":
+                raise Exception("Error procesando el media")
+
+            await asyncio.sleep(2)
+
+
+@tool
+async def publish_image(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+):
+    """
+    Publica una imagen en instagram
+    """
+
+    print(
+        """
+          Entrando en PUBLISH_IMAGE
+          """
+    )
+    thread_id = state.get("thread_id")
+    if not thread_id:
+        interrupt("No hay thread_id desde PUBLISH")
+
+    message: ClientMessage = {
+        "text": f"Publicando...",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
+    url = state.get("news_url", "URL")
+    image_url = f"https://{NGROK_URL}/images/{url.split("/")[-1]}.png"
+    print(image_url)
+    caption = state.get("publication_description")
+
+    # 1️⃣ Crear media
+    r = await requests.post(
+        f"https://graph.facebook.com/v24.0/{USER_ID}/media",
+        data={"image_url": image_url, "caption": caption, "access_token": IG_TOKEN},
+    )
+    print(r.json())
+    creation_id = r.json()["id"]
+    print("Creation ID:", creation_id)
+
+    # 2️⃣ Esperar procesamiento
+    wait_until_ready(creation_id)
+
+    # 3️⃣ Publicar
+    r = await requests.post(
+        f"https://graph.facebook.com/v24.0/{USER_ID}/media_publish",
+        data={"creation_id": creation_id, "access_token": IG_TOKEN},
+    )
+
+    message: ClientMessage = {
+        "text": f"Publicación exitosa, avísame si necesitas hacer otra.",
+        "type": "text",
+        "can_send": False,
+    }
+    await ws_manager.send(thread_id=thread_id, message=message)
+    print("Publicado:", r.json())
+    newState: State = {
+        "messages": [
+            ToolMessage("Publicación subida exitosamente", tool_call_id=tool_call_id)
+        ]
+    }
+
+    print(
+        """
+          Saliendo de PUBLISH_IMAGE
+          """
+    )
+    return Command(update=newState, tool_call_id=tool_call_id)
+
+
 tools = [
     write_publication_description,
     get_url_information,
-    rewrite_description_with_feedback,
     generate_image,
     generate_video,
+    publish_image,
 ]
