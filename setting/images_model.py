@@ -17,5 +17,5 @@ async def generate_image_func(prompt: str, name: str = "otter.png"):
     image_base64 = result.data[0].b64_json
     image_bytes = base64.b64decode(image_base64)
 
-    with open(f"images/URL.png", "wb") as f:
+    with open(f"images/{name}.png", "wb") as f:
         f.write(image_bytes)

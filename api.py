@@ -86,3 +86,15 @@ def image(name: str):
             "Cache-Control": "public, max-age=31536000",
         },
     )
+
+
+@app.get("/videos/{name}")
+def video(name: str):
+    return FileResponse(
+        path=f"videos/{name}",
+        media_type="video/mp4",
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=31536000",
+        },
+    )

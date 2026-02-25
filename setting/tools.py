@@ -6,7 +6,7 @@ from langchain.messages import ToolMessage
 from setting.state import State, ClientMessage
 from setting.images_model import generate_image_func
 from typing_extensions import Annotated
-import time, os, requests
+import os
 from dotenv import load_dotenv
 from ws_manager import ws_manager
 import httpx
@@ -350,27 +350,34 @@ async def publish_image(
     }
     await ws_manager.send(thread_id=thread_id, message=message)
     url = state.get("news_url", "URL")
-    image_url = f"https://{NGROK_URL}/images/{url.split("/")[-1]}.png"
+    image_url = f"https://{NGROK_URL}/images/{url.split('/')[-1]}.png"
     print(image_url)
     caption = state.get("publication_description")
-
+    r = {"id": ""}
     # 1️⃣ Crear media
-    r = await requests.post(
-        f"https://graph.facebook.com/v24.0/{USER_ID}/media",
-        data={"image_url": image_url, "caption": caption, "access_token": IG_TOKEN},
-    )
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.post(
+            f"https://graph.facebook.com/v24.0/{USER_ID}/media",
+            data={
+                "image_url": image_url,
+                "caption": caption,
+                "access_token": IG_TOKEN,
+            },
+        )
+
     print(r.json())
     creation_id = r.json()["id"]
     print("Creation ID:", creation_id)
 
     # 2️⃣ Esperar procesamiento
-    wait_until_ready(creation_id)
+    await wait_until_ready(creation_id)
 
     # 3️⃣ Publicar
-    r = await requests.post(
-        f"https://graph.facebook.com/v24.0/{USER_ID}/media_publish",
-        data={"creation_id": creation_id, "access_token": IG_TOKEN},
-    )
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.post(
+            f"https://graph.facebook.com/v24.0/{USER_ID}/media_publish",
+            data={"creation_id": creation_id, "access_token": IG_TOKEN},
+        )
 
     message: ClientMessage = {
         "text": f"Publicación exitosa, avísame si necesitas hacer otra.",
@@ -390,7 +397,83 @@ async def publish_image(
           Saliendo de PUBLISH_IMAGE
           """
     )
-    return Command(update=newState, tool_call_id=tool_call_id)
+    return Command(update=newState, goto="agent")
+
+
+# @tool
+# async def publish_video(
+#     state: Annotated[dict, InjectedState],
+#     tool_call_id: Annotated[str, InjectedToolCallId],
+# ):
+#     print("🎬 Entrando en PUBLISH_VIDEO")
+
+#     thread_id = state.get("thread_id")
+#     if not thread_id:
+#         interrupt("No hay thread_id")
+
+#     await ws_manager.send(
+#         thread_id,
+#         {
+#             "text": "Subiendo video a Instagram...",
+#             "type": "text",
+#             "can_send": False,
+#         },
+#     )
+
+#     url = state.get("video_url")  # URL original
+#     filename = url.split("/")[-1]
+#     video_url = f"https://{NGROK_URL}/videos/{filename}"
+
+#     caption = state.get("publication_description")
+
+#     async with httpx.AsyncClient(timeout=180) as client:
+#         r = await client.post(
+#             f"https://graph.facebook.com/v24.0/{USER_ID}/media",
+#             data={
+#                 "media_type": "VIDEO",
+#                 "video_url": video_url,
+#                 "caption": caption,
+#                 "access_token": IG_TOKEN,
+#             },
+#         )
+
+#     print(r.json())
+#     creation_id = r.json()["id"]
+
+#     # ⏳ OBLIGATORIO
+#     await wait_until_ready(creation_id)
+
+#     async with httpx.AsyncClient() as client:
+#         r = await client.post(
+#             f"https://graph.facebook.com/v24.0/{USER_ID}/media_publish",
+#             data={
+#                 "creation_id": creation_id,
+#                 "access_token": IG_TOKEN,
+#             },
+#         )
+
+#     print("Publicado video:", r.json())
+
+#     await ws_manager.send(
+#         thread_id,
+#         {
+#             "text": "🎉 Video publicado correctamente",
+#             "type": "text",
+#             "can_send": False,
+#         },
+#     )
+
+#     return Command(
+#         update={
+#             "messages": [
+#                 ToolMessage(
+#                     "Video publicado exitosamente",
+#                     tool_call_id=tool_call_id,
+#                 )
+#             ]
+#         },
+#         tool_call_id=tool_call_id,
+#     )
 
 
 tools = [
